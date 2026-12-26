@@ -1,6 +1,10 @@
 #ifndef VCU_MOTOR_CONFIG_H
 #define VCU_MOTOR_CONFIG_H
 
+#ifdef VCU_GREENCONTROL
+#include "greencontrol_config.h"
+#define VCU_MOTOR_CAN_BITRATE 500000UL
+#else
 /*
  * Motor CAN configuration for MX_CAN-SV3.03 protocol sections 2.2/2.3.
  * The current VCU/ESP32 bus uses 500 kbit/s. Set 250000UL when all nodes
@@ -33,4 +37,5 @@
 /* The controller emits its second status frame at Send ID + 0x00010000. */
 #define VCU_MOTOR_SECOND_STATUS_ID_OFFSET 0x00010000UL
 
+#endif
 #endif

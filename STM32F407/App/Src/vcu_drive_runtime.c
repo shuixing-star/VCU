@@ -4,10 +4,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef VCU_GREENCONTROL
+#define VCU_DRIVE_DEFAULT_PERIOD_MS GC_PERIOD_MS
+#define VCU_DRIVE_MIN_PERIOD_MS GC_PERIOD_MS
+#define VCU_DRIVE_MAX_PERIOD_MS GC_PERIOD_MS
+#define VCU_DRIVE_DEFAULT_MAX_TARGET_RPM GC_MAX_RPM
+#else
 #define VCU_DRIVE_DEFAULT_PERIOD_MS 5U
 #define VCU_DRIVE_MIN_PERIOD_MS 5U
 #define VCU_DRIVE_MAX_PERIOD_MS 100U
 #define VCU_DRIVE_DEFAULT_MAX_TARGET_RPM 5000
+#endif
 #define VCU_DRIVE_STATUS_TIMEOUT_MS 500U
 #define VCU_SYNC_STATUS_TIMEOUT_MS 150U
 #define VCU_SYNC_PERIOD_MS 20U
@@ -56,8 +63,13 @@ static int16_t scale_target(int16_t per_mille, int16_t maximum)
 
 static bool throttle_neutral(const vcu_rc_drive_preview_t *preview)
 {
+#ifdef VCU_GREENCONTROL
+    return preview->throttle_per_mille == 0 &&
+           (GC_SINGLE_BENCH || preview->steering_per_mille == 0);
+#else
     return abs(preview->throttle_per_mille) <=
                    VCU_DRIVE_NEUTRAL_PER_MILLE;
+#endif
 }
 
 static bool controller_recent(const vcu_motor_can_state_t *motors,
@@ -75,15 +87,20 @@ static bool controller_recent(const vcu_motor_can_state_t *motors,
     return vcu_motor_can_controller_recent(controller, now_ms, timeout_ms);
 }
 
-static bool any_controller_recent(
+static bool required_feedback_recent(
         const vcu_motor_can_state_t *motors,
         uint32_t now_ms,
         uint32_t timeout_ms)
 {
+#ifdef VCU_GREENCONTROL
+    return controller_recent(motors, VCU_MOTOR_LEFT, now_ms, timeout_ms) &&
+           (GC_SINGLE_BENCH || controller_recent(motors, VCU_MOTOR_RIGHT, now_ms, timeout_ms));
+#else
     return controller_recent(motors, VCU_MOTOR_LEFT,
                              now_ms, timeout_ms) ||
            controller_recent(motors, VCU_MOTOR_RIGHT,
                              now_ms, timeout_ms);
+#endif
 }
 
 /* A missing controller cannot acknowledge that its previous fault cleared. */
@@ -92,13 +109,17 @@ static bool motor_fault_active(const vcu_motor_can_state_t *motors,
 {
     unsigned int index;
 
-    for (index = 0U; index < VCU_MOTOR_COUNT; index++) {
+    for (index = 0U; index < VCU_ACTIVE_MOTORS; index++) {
         const vcu_motor_controller_state_t *controller =
                 &motors->controller[index];
         const uint32_t mask = 1UL << index;
 
+#ifdef VCU_GREENCONTROL
+        if (controller->has_status && gc_controller_fault(controller)) {
+#else
         if (controller->has_state_status &&
             mx_can_status_has_fault(&controller->status)) {
+#endif
             s_ctx.pending_motor_fault_mask |= mask;
         } else if (controller_recent(motors, index, now_ms,
                                      VCU_DRIVE_STATUS_TIMEOUT_MS)) {
@@ -131,6 +152,7 @@ static bool send_zero(void)
     return true;
 }
 
+#ifndef VCU_GREENCONTROL
 static bool send_reset(void)
 {
     if (!vcu_motor_can_send_reset()) {
@@ -139,6 +161,7 @@ static bool send_reset(void)
     s_ctx.public_state.reset_tx_count++;
     return true;
 }
+#endif
 
 static void mark_fault(vcu_drive_reason_t reason)
 {
@@ -190,6 +213,15 @@ static vcu_drive_reason_t run_normal_control(int16_t left_base,
     int16_t left_final;
     int16_t right_final;
 
+#ifdef VCU_GREENCONTROL
+    if (!left_online || (!GC_SINGLE_BENCH && !right_online)) {
+        return VCU_DRIVE_REASON_MOTOR_TIMEOUT;
+    }
+    /* Do not retain previous 20 ms sync outputs when both inputs release. */
+    if (left_base == 0 && right_base == 0) {
+        return send_zero() ? VCU_DRIVE_REASON_ARMED : VCU_DRIVE_REASON_CAN_TX_FAILURE;
+    }
+#endif
     if (left_online && right_online) {
         if (s_ctx.sync_last_update_ms == 0U ||
             (uint32_t)(now_ms - s_ctx.sync_last_update_ms) >=
@@ -358,12 +390,16 @@ void vcu_drive_runtime_step(uint32_t now_ms,
         enter_fault(VCU_DRIVE_REASON_CONTROL_FAILURE);
         return;
     }
+#if defined(VCU_GREENCONTROL) && GC_SINGLE_BENCH
+    preview.axis1_per_mille = preview.throttle_per_mille;
+    preview.axis2_per_mille = 0;
+#endif
     s_ctx.public_state.preview = preview;
     s_ctx.public_state.input_rx_ms = crsf->last_valid_frame_ms;
     s_ctx.public_state.control_step_ms = now_ms;
     s_ctx.public_state.input_valid = crsf->valid_frame_count != 0U;
 
-    status_recent = any_controller_recent(
+    status_recent = required_feedback_recent(
             motors, now_ms, VCU_DRIVE_STATUS_TIMEOUT_MS);
     motor_fault = motor_fault_active(motors, now_ms);
     neutral = throttle_neutral(&preview);
@@ -373,6 +409,17 @@ void vcu_drive_runtime_step(uint32_t now_ms,
     s_ctx.reset_latched = preview.reset_requested;
     s_ctx.reset_pending = false;
 
+#ifdef VCU_GREENCONTROL
+    /* No controller reset command exists in MCU V.2. Keep STOP intent. */
+    if (reset_edge || preview.reset_requested) {
+        enter_safe_state(VCU_DRIVE_STATE_DISARMED, VCU_DRIVE_REASON_RESET);
+        return;
+    }
+    if (!GC_CONFIGURED) {
+        enter_safe_state(VCU_DRIVE_STATE_STOPPED, VCU_DRIVE_REASON_STOPPED);
+        return;
+    }
+#else
     if (reset_edge) {
         s_ctx.public_state.requested_run = false;
         s_ctx.reset_stage = VCU_RESET_STAGE_SAFE_ZERO;
@@ -386,6 +433,7 @@ void vcu_drive_runtime_step(uint32_t now_ms,
         } else {
             mark_fault(VCU_DRIVE_REASON_CAN_TX_FAILURE);
         }
+        return;
     } else if (s_ctx.reset_stage == VCU_RESET_STAGE_COMMAND) {
         if (!send_reset()) {
             mark_fault(VCU_DRIVE_REASON_CAN_TX_FAILURE);
@@ -396,7 +444,10 @@ void vcu_drive_runtime_step(uint32_t now_ms,
             s_ctx.public_state.state = VCU_DRIVE_STATE_DISARMED;
             s_ctx.public_state.reason = VCU_DRIVE_REASON_RESET;
         }
-    } else if (!s_ctx.public_state.requested_run) {
+        return;
+    }
+#endif
+    if (!s_ctx.public_state.requested_run) {
         enter_safe_state(VCU_DRIVE_STATE_STOPPED,
                          VCU_DRIVE_REASON_STOPPED);
     } else if (!preview.link_ok) {
@@ -413,6 +464,10 @@ void vcu_drive_runtime_step(uint32_t now_ms,
         enter_safe_state(VCU_DRIVE_STATE_DISARMED,
                          VCU_DRIVE_REASON_KILL);
     } else if (preview.brake_requested) {
+#ifdef VCU_GREENCONTROL
+        /* V.2 footbrake only affects hill hold. Do not emulate K2 braking. */
+        enter_safe_state(VCU_DRIVE_STATE_DISARMED, VCU_DRIVE_REASON_BRAKING);
+#else
         /* Brake before mixing. Leaving BRAKING must pass neutral arming. */
         const uint16_t left_a = controller_recent(motors, VCU_MOTOR_LEFT,
                 now_ms, VCU_DRIVE_STATUS_TIMEOUT_MS) ? VCU_MOTOR_BRAKE_REQUEST_A : 0U;
@@ -425,6 +480,7 @@ void vcu_drive_runtime_step(uint32_t now_ms,
             s_ctx.public_state.state = VCU_DRIVE_STATE_BRAKING;
             s_ctx.public_state.reason = VCU_DRIVE_REASON_BRAKING;
         }
+#endif
     } else if (s_ctx.public_state.state !=
                VCU_DRIVE_STATE_ARMED) {
         if (!neutral) {
@@ -445,9 +501,9 @@ void vcu_drive_runtime_step(uint32_t now_ms,
         const vcu_drive_reason_t result = run_normal_control(
                 left_base, right_base, motors, now_ms);
 
-        if (result == VCU_DRIVE_REASON_RUNNING) {
+        if (result == VCU_DRIVE_REASON_RUNNING || result == VCU_DRIVE_REASON_ARMED) {
             s_ctx.public_state.state = VCU_DRIVE_STATE_ARMED;
-            s_ctx.public_state.reason = VCU_DRIVE_REASON_RUNNING;
+            s_ctx.public_state.reason = result;
         } else {
             s_ctx.public_state.control_failure_count++;
             enter_fault(result);

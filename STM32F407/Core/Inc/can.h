@@ -42,7 +42,12 @@ extern CAN_HandleTypeDef hcan1;
 void MX_CAN1_Init(void);
 
 /* USER CODE BEGIN Prototypes */
-/* Keep custom declarations inside this USER CODE block. */
+#ifdef VCU_GREENCONTROL
+#include "greencontrol_config.h"
+#if !GC_SINGLE_BENCH
+extern CAN_HandleTypeDef hcan2;
+#endif
+#endif
 
 
 

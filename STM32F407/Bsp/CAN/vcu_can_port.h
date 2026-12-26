@@ -11,6 +11,9 @@ typedef struct {
     bool remote_frame;
     uint8_t data_length;
     uint8_t data[8];
+#ifdef VCU_GREENCONTROL
+    uint8_t bus; /* 1 or 2, assigned by RX ISR or the motor driver */
+#endif
 } vcu_can_port_frame_t;
 
 typedef enum {
@@ -60,10 +63,16 @@ bool vcu_can_port_send(const vcu_can_port_frame_t *frame);
 bool vcu_can_port_send_diagnostic(const vcu_can_port_frame_t *frame);
 /* Pollable TXOK confirmation for the logging target; never waits. */
 bool vcu_can_port_send_diagnostic_async(const vcu_can_port_frame_t *frame);
+#ifdef VCU_GREENCONTROL
+/* GreenControl sends a single CAN1 frame or one frame per independent bus. */
+bool vcu_can_port_send_motors(const vcu_can_port_frame_t *first,
+                             const vcu_can_port_frame_t *second);
+#else
 /* Task-only: waits up to 2 ms for the pair to complete, then requests abort
  * with up to 1 ms cleanup. True means both transmissions completed with TXOK. */
 bool vcu_can_port_send_pair(const vcu_can_port_frame_t *first,
                             const vcu_can_port_frame_t *second);
+#endif
 bool vcu_can_port_take_error_event(vcu_can_port_error_event_t *event);
 uint32_t vcu_can_port_error_event_overflow_count(void);
 uint32_t vcu_can_port_rx_overflow_count(void);

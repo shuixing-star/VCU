@@ -2,7 +2,47 @@
 #define TEST_CAN_H
 #include <stdint.h>
 typedef struct { volatile uint32_t MCR, ESR, TSR; } CAN_TypeDef;
+#ifdef VCU_GREENCONTROL
+#include "greencontrol_config.h"
+typedef struct {
+    uint32_t Prescaler, Mode, SyncJumpWidth, TimeSeg1, TimeSeg2, TimeTriggeredMode;
+    uint32_t AutoBusOff, AutoWakeUp, AutoRetransmission, ReceiveFifoLocked, TransmitFifoPriority;
+} CAN_InitTypeDef;
+typedef struct { CAN_TypeDef *Instance; uint32_t ErrorCode; CAN_InitTypeDef Init; } CAN_HandleTypeDef;
+typedef struct { uint32_t Pin, Mode, Pull, Speed, Alternate; } GPIO_InitTypeDef;
+extern CAN_TypeDef hw[2];
+extern CAN_HandleTypeDef hcan2;
+#define CAN1 (&hw[0])
+#define CAN2 (&hw[1])
+#define CAN2_RX0_IRQn 2
+#define CAN2_SCE_IRQn 3
+#define CAN_MODE_NORMAL 0
+#define CAN_SJW_1TQ 1
+#define CAN_BS1_11TQ 11
+#define CAN_BS2_2TQ 2
+#define GPIOB 1
+#define GPIO_PIN_8 256U
+#define GPIO_PIN_9 512U
+#define GPIO_MODE_AF_PP 2
+#define GPIO_NOPULL 0
+#define GPIO_SPEED_FREQ_VERY_HIGH 3
+#define GPIO_AF9_CAN1 9
+#define GPIO_AF9_CAN2 9
+#define __HAL_RCC_CAN1_CLK_ENABLE() ((void)0)
+#define __HAL_RCC_CAN1_CLK_DISABLE() ((void)0)
+#define __HAL_RCC_CAN2_CLK_ENABLE() ((void)0)
+#define __HAL_RCC_GPIOB_CLK_ENABLE() ((void)0)
+#define HAL_GPIO_DeInit(p,m) ((void)0)
+void HAL_GPIO_Init(int, GPIO_InitTypeDef *);
+void HAL_CAN_MspInit(CAN_HandleTypeDef *);
+int HAL_CAN_Init(CAN_HandleTypeDef *);
+void Error_Handler(void);
+void MX_CAN1_Init(void);
+void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *);
+#else
 typedef struct { CAN_TypeDef *Instance; uint32_t ErrorCode; } CAN_HandleTypeDef;
+#define CAN1 (hcan1.Instance)
+#endif
 typedef int HAL_StatusTypeDef;
 typedef struct { uint32_t StdId, ExtId, IDE, RTR, DLC, TransmitGlobalTime; } CAN_TxHeaderTypeDef;
 typedef struct { uint32_t StdId, ExtId, IDE, RTR, DLC; } CAN_RxHeaderTypeDef;
@@ -17,7 +57,6 @@ extern uint32_t SystemCoreClock;
 #define CoreDebug (&test_debug)
 #define CoreDebug_DEMCR_TRCENA_Msk (1U << 24)
 #define DWT_CTRL_CYCCNTENA_Msk 1U
-#define CAN1 (hcan1.Instance)
 #define HAL_OK 0
 #define HAL_ERROR 1
 #define ENABLE 1

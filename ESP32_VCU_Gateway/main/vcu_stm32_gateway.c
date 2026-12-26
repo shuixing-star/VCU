@@ -1,4 +1,5 @@
 #include "vcu_stm32_gateway.h"
+#include "../../STM32F407/App/Inc/greencontrol_config.h"
 #include "vcu_fault_log.h"
 #include "vcu_parking_sample.h"
 
@@ -22,7 +23,8 @@
 #define VCU_RC_FLAG_ARM (1U << 1)
 #define VCU_RC_FLAG_RESET (1U << 2)
 
-#define VCU_MOTOR_RAW_FRAME_COUNT 6U
+#define VCU_K2_RAW_FRAME_COUNT 6U
+#define VCU_MOTOR_RAW_FRAME_COUNT (VCU_K2_RAW_FRAME_COUNT + 4U)
 #define VCU_MOTOR_RAW_DATA_SIZE 8U
 #define VCU_CAN_ERROR_LOG_SIZE 64U
 
@@ -43,12 +45,14 @@ typedef struct {
 
 static const uint32_t s_motor_raw_ids[VCU_MOTOR_RAW_FRAME_COUNT] = {
     0x0C01EFD0UL, 0x1801D0EFUL, 0x1802D0EFUL,
-    0x0C01F0D0UL, 0x1801D0F0UL, 0x1802D0F0UL
+    0x0C01F0D0UL, 0x1801D0F0UL, 0x1802D0F0UL,
+    GC_REQUEST_ID, GC_INFO1_ID, GC_INFO2_ID, GC_INFO3_ID
 };
 
 static const char *s_motor_raw_names[VCU_MOTOR_RAW_FRAME_COUNT] = {
     "left command", "left electrical", "left state",
-    "right command", "right electrical", "right state"
+    "right command", "right electrical", "right state",
+    "GC CAN1 request", "GC CAN1 state", "GC CAN1 speed", "GC CAN1 detail"
 };
 
 typedef struct {
@@ -134,6 +138,7 @@ static const char *drive_reason_name(uint8_t reason)
     case 11U: return "CONTROL_FAILURE";
     case 12U: return "CAN_TX_FAILURE";
     case 13U: return "SCHEDULE_OVERRUN";
+    case 14U: return "BRAKE_REQUEST";
     default: return "UNKNOWN";
     }
 }
@@ -388,8 +393,10 @@ bool vcu_stm32_gateway_process_can_frame(uint32_t id,
         if (data != NULL && len <= VCU_MOTOR_RAW_DATA_SIZE) {
             portENTER_CRITICAL(&m_ctx.lock);
             if (m_ctx.public_state.initialized) {
-                vcu_parking_observe(&m_ctx.parking[raw_index / 3],
-                        (unsigned)(raw_index % 3), data, len, timestamp_ms);
+                if ((unsigned)raw_index < VCU_K2_RAW_FRAME_COUNT) {
+                    vcu_parking_observe(&m_ctx.parking[raw_index / 3],
+                            (unsigned)(raw_index % 3), data, len, timestamp_ms);
+                }
                 vcu_motor_raw_frame_t *raw = &m_ctx.motor_raw[raw_index];
                 raw->valid = true;
                 raw->len = len;

@@ -3,6 +3,10 @@
 #include <string.h>
 
 #include "can.h"
+#ifdef VCU_GREENCONTROL
+#include "greencontrol_config.h"
+static uint32_t gc_pending[2];
+#endif
 
 /* All TX APIs are owned by the foreground main loop; never call them from an ISR. */
 #define VCU_CAN_TX_BUDGET_MS 2U
@@ -166,7 +170,8 @@ static uint8_t flags_from_hal_error(uint32_t error)
     return flags;
 }
 
-static void capture_error_event_with_probe(vcu_can_port_error_type_t type,
+static void capture_error_event_with_probe(CAN_HandleTypeDef *bus,
+                                vcu_can_port_error_type_t type,
                                 uint32_t hal_error, tx_probe_t *probe,
                                 uint8_t trigger)
 {
@@ -183,7 +188,7 @@ static void capture_error_event_with_probe(vcu_can_port_error_type_t type,
     /* Snapshot before abort; retain the existing timeout decision so TXOK
      * can reveal completion between the pending check and deadline test. */
     if (probe != NULL) {
-        const uint32_t tsr = hcan1.Instance->TSR;
+        const uint32_t tsr = bus->Instance->TSR;
         const uint32_t cycles = DWT->CYCCNT;
         const uint32_t cycles_per_us = SystemCoreClock / 1000000U;
         probe_check(probe);
@@ -199,7 +204,7 @@ static void capture_error_event_with_probe(vcu_can_port_error_type_t type,
                 ((uint32_t)probe->second_mailbox << 16U) |
                 ((uint32_t)trigger << 24U);
     }
-    esr = hcan1.Instance->ESR;
+    esr = bus->Instance->ESR;
     event.tx_probe[1] = esr;
     event.sequence = 0U;
     event.type = (uint8_t)type;
@@ -207,7 +212,7 @@ static void capture_error_event_with_probe(vcu_can_port_error_type_t type,
     if (type != VCU_CAN_PORT_ERROR_HAL_IRQ) {
         event.flags |= VCU_CAN_ERROR_TX;
     }
-    event.hal_state = (uint8_t)HAL_CAN_GetState(&hcan1);
+    event.hal_state = (uint8_t)HAL_CAN_GetState(bus);
     event.tx_error_count =
             (uint8_t)((esr & CAN_ESR_TEC_Msk) >> CAN_ESR_TEC_Pos);
     event.rx_error_count =
@@ -229,16 +234,10 @@ static void capture_error_event_with_probe(vcu_can_port_error_type_t type,
     __set_PRIMASK(primask);
 }
 
-static void capture_error_event(vcu_can_port_error_type_t type,
-                                uint32_t hal_error)
-{
-    capture_error_event_with_probe(type, hal_error, NULL, 0U);
-}
-
 static void capture_tx_event(vcu_can_port_error_type_t type,
                              tx_probe_t *probe, uint8_t trigger)
 {
-    capture_error_event_with_probe(type, HAL_CAN_GetError(&hcan1),
+    capture_error_event_with_probe(&hcan1, type, HAL_CAN_GetError(&hcan1),
                                    probe, trigger);
 }
 
@@ -399,6 +398,7 @@ static bool send_background(const vcu_can_port_frame_t *frame, bool diagnostic)
     return true;
 }
 
+#ifndef VCU_GREENCONTROL
 static bool send_pair_once(const vcu_can_port_frame_t *first,
                            const vcu_can_port_frame_t *second)
 {
@@ -477,6 +477,8 @@ static bool send_pair_once(const vcu_can_port_frame_t *first,
     return false;
 }
 
+#endif
+
 bool vcu_can_port_init(void)
 {
     /* Enable cycle profiling without changing HAL or RTOS time bases. */
@@ -485,6 +487,9 @@ bool vcu_can_port_init(void)
     HAL_NVIC_DisableIRQ(CAN1_SCE_IRQn);
     HAL_NVIC_ClearPendingIRQ(CAN1_SCE_IRQn);
 
+#ifdef VCU_GREENCONTROL
+    gc_pending[0] = gc_pending[1] = 0U;
+#endif
     s_rx_head = 0U;
     s_rx_tail = 0U;
     s_error_head = 0U;
@@ -509,6 +514,24 @@ bool vcu_can_port_init(void)
         return false;
     }
 
+#if defined(VCU_GREENCONTROL) && !GC_SINGLE_BENCH
+    {
+        CAN_FilterTypeDef filter;
+        make_accept_all_filter(&filter);
+        filter.FilterBank = filter.SlaveStartFilterBank;
+        SET_BIT(hcan2.Instance->MCR, CAN_MCR_ABOM);
+        CLEAR_BIT(hcan2.Instance->MCR, CAN_MCR_NART);
+        HAL_NVIC_SetPriority(CAN2_RX0_IRQn, 6U, 0U);
+        HAL_NVIC_SetPriority(CAN2_SCE_IRQn, 6U, 0U);
+        HAL_NVIC_ClearPendingIRQ(CAN2_SCE_IRQn);
+        if (HAL_CAN_ConfigFilter(&hcan2, &filter) != HAL_OK ||
+            HAL_CAN_Start(&hcan2) != HAL_OK ||
+            HAL_CAN_ActivateNotification(&hcan2, VCU_CAN_NOTIFICATION_MASK) != HAL_OK) {
+            return false;
+        }
+        HAL_NVIC_EnableIRQ(CAN2_SCE_IRQn);
+    }
+#endif
     HAL_NVIC_EnableIRQ(CAN1_SCE_IRQn);
     return true;
 }
@@ -576,6 +599,7 @@ bool vcu_can_port_send_diagnostic(const vcu_can_port_frame_t *frame)
 bool vcu_can_port_send_log(const vcu_can_port_frame_t *frame) {
     return send_background(frame, true);
 }
+#ifndef VCU_GREENCONTROL
 bool vcu_can_port_send_pair(const vcu_can_port_frame_t *first,
                             const vcu_can_port_frame_t *second)
 {
@@ -613,6 +637,98 @@ bool vcu_can_port_send_pair(const vcu_can_port_frame_t *first,
     if (!ok) s_tx_error_count++;
     return ok;
 }
+
+#else
+/* Each bxCAN has its own mailbox numbering. Never combine the two masks.
+ * OFF must still be attempted on the other bus if one side is disconnected. */
+
+static bool gc_submit(CAN_HandleTypeDef *bus, const vcu_can_port_frame_t *f,
+                      unsigned index)
+{
+    CAN_TxHeaderTypeDef header;
+    uint32_t box;
+    if (gc_pending[index] && HAL_CAN_IsTxMessagePending(bus, gc_pending[index])) {
+        return false;
+    }
+    gc_pending[index] = 0U;
+    if ((!index && s_abort_pending) || !HAL_CAN_GetTxMailboxesFreeLevel(bus)) {
+        return false;
+    }
+    make_tx_header(f, &header);
+    if (HAL_CAN_AddTxMessage(bus, &header, (uint8_t *)f->data, &box) != HAL_OK) {
+        return false;
+    }
+    if (!index && s_background_mailbox == box) {
+        s_background_mailbox = 0U;
+        if (s_async_diagnostic == 1U) s_async_diagnostic = 3U;
+    }
+    gc_pending[index] = box;
+    return true;
+}
+
+bool vcu_can_port_send_motors(const vcu_can_port_frame_t *first,
+                             const vcu_can_port_frame_t *second)
+{
+    CAN_HandleTypeDef *bus[] = { &hcan1
+#if !GC_SINGLE_BENCH
+        , &hcan2
+#endif
+    };
+    const vcu_can_port_frame_t *frames[2] = {first, second};
+    const unsigned count = sizeof(bus) / sizeof(bus[0]);
+    const uint32_t start = HAL_GetTick();
+    unsigned i;
+    bool ok = true;
+    if (!frame_valid(first) || first->bus != 1U ||
+        (GC_SINGLE_BENCH ? second != NULL :
+         (!frame_valid(second) || second->bus != 2U))) return false;
+
+    vcu_can_port_poll();
+    s_tx_observation.sequence++;
+    s_tx_observation.started_ms = start;
+    s_tx_observation.queued_mask = s_tx_observation.txok_mask = 0U;
+    for (i = 0; i < count; ++i) {
+        s_tx_observation.id[i] = frames[i]->id;
+        memcpy(s_tx_observation.data[i], frames[i]->data, 8);
+        if (gc_submit(bus[i], frames[i], i)) {
+            s_tx_observation.queued_mask |= (uint8_t)(1U << i);
+        } else {
+            ok = false;
+            capture_error_event_with_probe(bus[i], VCU_CAN_PORT_ERROR_TX_ADD_FAILED,
+                                           HAL_CAN_GetError(bus[i]), NULL, 0U);
+        }
+    }
+    for (i = 0; i < count; ++i) {
+        const uint32_t box = gc_pending[i];
+        const uint32_t txok = box == CAN_TX_MAILBOX0 ? CAN_TSR_TXOK0 :
+                              box == CAN_TX_MAILBOX1 ? CAN_TSR_TXOK1 : CAN_TSR_TXOK2;
+        if (!(s_tx_observation.queued_mask & (1U << i))) continue;
+        while (HAL_CAN_IsTxMessagePending(bus[i], box) &&
+               HAL_GetTick() - start < VCU_CAN_TX_BUDGET_MS) {
+            vcu_can_port_poll();
+        }
+        if (!HAL_CAN_IsTxMessagePending(bus[i], box) && (bus[i]->Instance->TSR & txok)) {
+            s_tx_observation.txok_mask |= (uint8_t)(1U << i);
+            gc_pending[i] = 0U;
+        } else {
+            const uint32_t abort_start = HAL_GetTick();
+            ok = false;
+            capture_error_event_with_probe(bus[i], VCU_CAN_PORT_ERROR_TX_TIMEOUT,
+                                           HAL_CAN_GetError(bus[i]), NULL, 0U);
+            if (HAL_CAN_IsTxMessagePending(bus[i], box)) {
+                WRITE_REG(bus[i]->Instance->TSR, box == CAN_TX_MAILBOX0 ? CAN_TSR_ABRQ0 :
+                          box == CAN_TX_MAILBOX1 ? CAN_TSR_ABRQ1 : CAN_TSR_ABRQ2);
+                while (HAL_CAN_IsTxMessagePending(bus[i], box) &&
+                       HAL_GetTick() - abort_start < VCU_CAN_ABORT_BUDGET_MS) {}
+            }
+        }
+    }
+    s_tx_observation.success = ok;
+    s_tx_observation.completed_ms = HAL_GetTick();
+    if (!ok) ++s_tx_error_count;
+    return ok;
+}
+#endif
 
 uint32_t vcu_can_port_rx_overflow_count(void)
 {
@@ -655,12 +771,20 @@ uint32_t vcu_can_port_tx_error_count(void)
     return s_tx_error_count;
 }
 
+static bool port_active(const CAN_HandleTypeDef *hcan)
+{
+#if defined(VCU_GREENCONTROL) && !GC_SINGLE_BENCH
+    if (hcan == &hcan2) return true;
+#endif
+    return hcan == &hcan1;
+}
+
 void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
 {
     CAN_RxHeaderTypeDef header;
     uint8_t data[8];
 
-    if (hcan == NULL || hcan->Instance != CAN1) {
+    if (!port_active(hcan)) {
         return;
     }
 
@@ -684,6 +808,10 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
             continue;
         }
 
+#ifdef VCU_GREENCONTROL
+        /* RX0 IRQs share pre-emption priority. No nested queue producers. */
+        s_rx_queue[s_rx_head].bus = hcan == &hcan1 ? 1U : 2U;
+#endif
         s_rx_queue[s_rx_head].id =
                 header.IDE == CAN_ID_EXT ? header.ExtId : header.StdId;
         s_rx_queue[s_rx_head].received_ms = HAL_GetTick();
@@ -713,12 +841,12 @@ void HAL_CAN_ErrorCallback(CAN_HandleTypeDef *hcan)
             HAL_CAN_ERROR_TIMEOUT | HAL_CAN_ERROR_NOT_INITIALIZED |
             HAL_CAN_ERROR_NOT_READY | HAL_CAN_ERROR_NOT_STARTED;
 
-    if (hcan == NULL || hcan->Instance != CAN1) {
+    if (!port_active(hcan)) {
         return;
     }
 
     error = HAL_CAN_GetError(hcan);
-    capture_error_event(VCU_CAN_PORT_ERROR_HAL_IRQ, error);
+    capture_error_event_with_probe(hcan, VCU_CAN_PORT_ERROR_HAL_IRQ, error, NULL, 0U);
     if ((error & HAL_CAN_ERROR_RX_FOV0) != 0U) {
         s_rx_overflow_count++;
     }

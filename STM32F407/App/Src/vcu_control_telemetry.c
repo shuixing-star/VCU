@@ -125,16 +125,25 @@ static uint16_t build_fault_flags(
                 &motors->controller[VCU_MOTOR_LEFT], now_ms)) {
         flags |= (uint16_t)(1U << 1);
     }
-    if (!controller_online(
+    if (VCU_ACTIVE_MOTORS == 2U && !controller_online(
                 &motors->controller[VCU_MOTOR_RIGHT], now_ms)) {
         flags |= (uint16_t)(1U << 2);
     }
+#ifdef VCU_GREENCONTROL
+    if (!GC_CONFIGURED) flags |= (uint16_t)(1U << 6);
+    if (motors->controller[0].has_status && gc_controller_fault(&motors->controller[0]))
+        flags |= (uint16_t)(1U << 3);
+    if (VCU_ACTIVE_MOTORS == 2U && motors->controller[1].has_status &&
+        gc_controller_fault(&motors->controller[1]))
+        flags |= (uint16_t)(1U << 4);
+#else
     if (motors->controller[VCU_MOTOR_LEFT].status.fault_code != 0U) {
         flags |= (uint16_t)(1U << 3);
     }
     if (motors->controller[VCU_MOTOR_RIGHT].status.fault_code != 0U) {
         flags |= (uint16_t)(1U << 4);
     }
+#endif
     if (drive->state == VCU_DRIVE_STATE_FAULT &&
         drive->reason == VCU_DRIVE_REASON_CAN_TX_FAILURE) {
         flags |= (uint16_t)(1U << 5);

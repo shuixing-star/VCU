@@ -67,7 +67,12 @@ void vcu_app_step(uint32_t now_ms)
 #ifdef VCU_FLIGHT_LOG_ENABLED
         vcu_flight_log_rx(&frame);
 #endif
+#ifdef VCU_GREENCONTROL
+        /* Gateway commands only belong to CAN1, even for matching IDs. */
+        if (frame.bus != 1U || !vcu_esp_link_process_frame(&frame)) {
+#else
         if (!vcu_esp_link_process_frame(&frame)) {
+#endif
             (void)vcu_motor_can_process_frame(
                     &frame, frame.received_ms);
         }

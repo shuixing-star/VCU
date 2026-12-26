@@ -28,11 +28,30 @@ def run(cc, output):
             'App/Src/vcu_drive_runtime.c', 'App/Src/vcu_rc_drive.c',
             'App/Src/vcu_speed_sync.c'],
     }
+    gc_sources = [
+        "Core/Src/can.c", "Bsp/CAN/vcu_can_port.c", "App/Src/vcu_app.c",
+        "Protocol/Src/greencontrol.c", "App/Src/greencontrol_motor.c",
+        "App/Src/vcu_drive_runtime.c", "App/Src/vcu_rc_drive.c",
+        "App/Src/vcu_speed_sync.c", "App/Src/vcu_control_telemetry.c",
+        "App/Src/vcu_esp_link.c", "Protocol/Src/vcu_gateway_protocol.c",
+    ]
+    for topology in ("single", "dual"):
+        for mode in ("locked", "sim"):
+            suites[f"test_greencontrol_{topology}_{mode}"] = gc_sources
     for name, sources in suites.items():
         executable = (output / (name + '.exe')).resolve()
         inputs = [firmware / 'tests' / (name + '.c')]
         inputs += [firmware / source for source in sources]
         suite_flags = common
+        if name.startswith("test_greencontrol_"):
+            inputs[0] = firmware / "tests/test_greencontrol.c"
+            suite_flags = common + ["-I", str(firmware / "tests/can_hal_mock"),
+                                    "-DVCU_GREENCONTROL"]
+            if "_dual_" in name:
+                suite_flags += ["-DGC_SINGLE_BENCH=0"]
+            if name.endswith("_sim"):
+                suite_flags += ["-DGC_MAX_RPM=1000", "-DGC_LIMIT_NM=10",
+                                "-DGC_LIMIT_KW=2", "-DGC_DIRECT_SPEED_CONFIRMED=1"]
         if name in ('test_vcu_can_port', 'test_vcu_error_delivery'):
             suite_flags = common + ['-I', str(firmware / 'tests/can_hal_mock')]
         if name == 'test_vcu_crsf_port':
