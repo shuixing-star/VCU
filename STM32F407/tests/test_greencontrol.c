@@ -1,4 +1,4 @@
-/* Host only. Nonzero limits are synthetic test vectors, never hardware defaults. */
+/* Host only. Test the actual defaults as well as explicit overrides. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -44,6 +44,17 @@ int HAL_CAN_AddTxMessage(CAN_HandleTypeDef *h,const CAN_TxHeaderTypeDef *t,
     h->Instance->TSR = CAN_TSR_TXOK0;
     if (t->IDE == CAN_ID_STD) { assert(i == 0); return HAL_OK; }
     assert(t->ExtId == 0x0cff0103U && t->DLC == 8 && t->RTR == CAN_RTR_DATA);
+    assert(data[6] == 0 && data[7] == 0xff && (data[0] & 0xc0U) == 0U);
+    if (data[0] != 0) {
+        int rpm = (int)data[1] + 256 * data[2] - 12000;
+        assert(data[0] == 0x02 || data[0] == 0x12);
+        assert(data[0] != 0x02 || rpm == 0);
+        assert(rpm >= -GC_MAX_RPM && rpm <= GC_MAX_RPM);
+        assert(data[3] + 256 * data[4] == GC_LIMIT_NM + 5000);
+        assert(data[5] == GC_LIMIT_KW);
+    } else {
+        assert(!memcmp(data, off, 8));
+    }
     ++attempts[i];
     if (fail_bus == i) return HAL_ERROR;
     if (no_txok == i) h->Instance->TSR = 0U;
@@ -113,20 +124,45 @@ static void stopped(void) {
     if (GC_SINGLE_BENCH) assert(!attempts[1]);
     else assert(!memcmp(tx[1],off,8));
 }
+static void check_zero_stage(gc_speed_stage_t stage) {
+    unsigned i;
+    vcu_drive_runtime_state_t state;
+    assert(gc_speed_stage() == stage);
+    assert(vcu_drive_runtime_get_state(&state));
+    assert(!state.latest_left_target && !state.latest_right_target);
+    for (i=0; i<VCU_ACTIVE_MOTORS; ++i) {
+        assert(tx[i][0] == (stage == GC_MODE_SELECTED ? 0x02 : 0x12));
+        assert(tx[i][1] == 0xe0 && tx[i][2] == 0x2e);
+    }
+}
+static void finish_start(void) {
+    const uint32_t first = attempts[0];
+    check_zero_stage(GC_MODE_SELECTED);
+    tick(7,7);
+    check_zero_stage(GC_ENABLED_ZERO);
+    tick(7,7);
+    assert(attempts[0] == first+2 && gc_speed_stage() == GC_TRACKING);
+    assert(tx[0][0]==0x12);
+}
 static void recover(void) {
     rc.channels[2]=992;rc.channels[0]=992;
     tick(7,7);tick(7,7);stopped();
     rc.channels[2]=1811;tick(7,7);
-    assert(tx[0][0]==0x12);
+    finish_start();
 }
 static void codec(void) {
     uint8_t d[8];
-    gc_command_t c={GC_SPEED,true,-1000,10,2,GC_R,false,false};
-    const uint8_t reverse[]={0x12,0xf8,0x2a,0x92,0x13,2,2,0xff};
+    gc_command_t c={GC_SPEED,false,0,1,1};
+    const uint8_t mode[]={0x02,0xe0,0x2e,0x89,0x13,1,0,0xff};
+    const uint8_t reverse[]={0x12,0x7c,0x2e,0x89,0x13,1,0,0xff};
+    assert(gc_pack(&c,d) && !memcmp(d,mode,8));
+    c.rpm=-100;
+    assert(!gc_pack(&c,d));
+    c.enable=true;
     assert(gc_pack(&c,d) && !memcmp(d,reverse,8));
-    c.mode=GC_TORQUE;c.rpm=500;c.torque_nm=-10;c.footbrake=true;
+    c.mode=GC_TORQUE;c.rpm=500;c.torque_nm=-10;
     assert(gc_pack(&c,d) && d[0]==0x11 && d[1]==0xd4 && d[2]==0x30 &&
-           d[3]==0x7e && d[4]==0x13 && d[6]==0x42 && d[7]==255);
+           d[3]==0x7e && d[4]==0x13 && d[6]==0 && d[7]==255);
     c.torque_nm=-5001;assert(!gc_pack(&c,d));
     c.torque_nm=0;c.rpm=-12001;assert(!gc_pack(&c,d));
 }
@@ -169,24 +205,42 @@ int main(void) {
         puts("PASS unconfigured OFF only, wire codec, independent RX, wrap and cadence");
         return 0;
     }
-    assert(tx[0][0]==0x12 && tx[0][7]==0xff && tx[0][5]==2 && tx[0][3]==0x92);
+    finish_start();
     if (GC_SINGLE_BENCH) {
-        assert(tx[0][1]==0xc8 && tx[0][2]==0x32 && tx[0][6]==1);
+        assert(tx[0][1]+256*tx[0][2]==12000+GC_MAX_RPM);
+        if (GC_MAX_RPM == 100) {
+            const uint8_t full[]={0x12,0x44,0x2f,0x89,0x13,1,0,0xff};
+            assert(!memcmp(tx[0],full,8));
+        }
         rc.channels[0]=1811;rc.channels[2]=992;tick(7,7);stopped();
-        rc.channels[2]=172;tick(7,7);assert(tx[0][1]==0xf8 && tx[0][2]==0x2a && tx[0][6]==2);
+        rc.channels[2]=172;tick(7,7);finish_start();
+        assert(tx[0][1]+256*tx[0][2]==12000-GC_MAX_RPM);
         rc.channels[0]=992;
     } else {
-        assert(tx[0][1]==0xf8 && tx[0][2]==0x2a && tx[0][6]==2);
-        assert(tx[1][1]==0xc8 && tx[1][2]==0x32 && tx[1][6]==1);
+        assert(tx[0][1]+256*tx[0][2]==12000-GC_MAX_RPM);
+        assert(tx[1][1]+256*tx[1][2]==12000+GC_MAX_RPM);
         rc.channels[0]=1811;tick(7,7);tick(7,7);
         assert(vcu_drive_runtime_get_state(&state));
-        assert(state.latest_left_base_target==0 && state.latest_right_base_target==1000);
+        assert(state.latest_left_base_target==0 && state.latest_right_base_target==GC_MAX_RPM);
         rc.channels[0]=992;
         for(i=0;i<6;++i) tick(7,0);
         stopped();tick(7,7);tick(7,7);stopped();
         recover();
     }
     rc.channels[5]=1811;tick(7,7);stopped();rc.channels[5]=992;tick(7,7);stopped();
+    /* Drop the request between steps. Reapplying must always reselect mode. */
+    rc.channels[2]=992; tick(7,7); stopped();
+    rc.channels[2]=1811; tick(7,7); check_zero_stage(GC_MODE_SELECTED);
+    rc.channels[2]=992; tick(7,7); stopped();
+    rc.channels[2]=1811; tick(7,7); check_zero_stage(GC_MODE_SELECTED);
+    tick(7,7); check_zero_stage(GC_ENABLED_ZERO);
+    rc.channels[5]=1811; tick(7,7); stopped(); rc.channels[5]=992;
+    tick(7,7); stopped();
+    rc.channels[2]=992; tick(7,7); stopped();
+    no_txok=GC_SINGLE_BENCH?0:1;
+    rc.channels[2]=1811; tick(7,7); stopped();
+    no_txok=-1; tick(7,7); stopped();
+    assert(gc_speed_stage()==GC_STOPPED);
     recover();rc.channels[6]=992;tick(7,7);stopped();rc.channels[6]=1811;
     recover();rc.link_ok=false;tick(7,7);stopped();rc.link_ok=true;
     recover();fault_bus=GC_SINGLE_BENCH ? 0 : 1;level=1;tick(7,7);stopped();level=0;

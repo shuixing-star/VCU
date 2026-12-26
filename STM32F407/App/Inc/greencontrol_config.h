@@ -29,23 +29,19 @@
 #define GC_FAST_TIMEOUT_MS 50U
 #define GC_SLOW_TIMEOUT_MS 300U
 
-/* Zero here means uncommissioned (OFF only), never "unlimited" on the bus.
- * Configure all three from the actual motor, controller and installation. */
+/* Provisional unloaded single-motor command limits. The dual installation
+ * needs explicit settings. Any zero inhibits drive, never requests unlimited. */
 #ifndef GC_MAX_RPM
-#define GC_MAX_RPM 0
+#define GC_MAX_RPM (GC_SINGLE_BENCH ? 100 : 0)
 #endif
 #ifndef GC_LIMIT_NM
-#define GC_LIMIT_NM 0
+#define GC_LIMIT_NM (GC_SINGLE_BENCH ? 1 : 0)
 #endif
 #ifndef GC_LIMIT_KW
-#define GC_LIMIT_KW 0
+#define GC_LIMIT_KW (GC_SINGLE_BENCH ? 1 : 0)
 #endif
 #if GC_MAX_RPM < 0 || GC_MAX_RPM > 12000 || GC_LIMIT_NM < 0 || GC_LIMIT_NM > 5000 || GC_LIMIT_KW < 0 || GC_LIMIT_KW > 255
 #error Invalid GreenControl limits
 #endif
-/* Set only after confirmation of 0x12 direct enable, polarity and gear. */
-#ifndef GC_DIRECT_SPEED_CONFIRMED
-#define GC_DIRECT_SPEED_CONFIRMED 0
-#endif
-#define GC_CONFIGURED (GC_DIRECT_SPEED_CONFIRMED == 1 && GC_MAX_RPM > 0 && GC_LIMIT_NM > 0 && GC_LIMIT_KW > 0)
+#define GC_CONFIGURED (GC_MAX_RPM > 0 && GC_LIMIT_NM > 0 && GC_LIMIT_KW > 0)
 #endif

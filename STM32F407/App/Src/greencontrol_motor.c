@@ -3,11 +3,18 @@
 #include <string.h>
 
 static vcu_motor_can_state_t motors;
+static gc_speed_stage_t stage;
+
+gc_speed_stage_t gc_speed_stage(void)
+{
+    return stage;
+}
 
 bool vcu_motor_can_init(void)
 {
     unsigned i;
     memset(&motors, 0, sizeof(motors));
+    stage = GC_STOPPED;
     for (i = 0; i < VCU_ACTIVE_MOTORS; ++i) {
         vcu_motor_controller_state_t *c = &motors.controller[i];
         c->command_id = GC_REQUEST_ID;
@@ -110,21 +117,31 @@ bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
     const uint32_t now = vcu_can_port_now_ms();
     const int16_t targets[2] = { left, right };
     vcu_can_port_frame_t frames[2] = {0};
+    gc_speed_stage_t next = GC_STOPPED;
     unsigned i;
-    if (!motors.initialized || (enable && !GC_CONFIGURED)) return false;
+    /* One call per control tick. Never preload a target into the mode or
+     * enable frame. OFF or any failed submission restarts the sequence. */
+    if (enable && (left || (!GC_SINGLE_BENCH && right))) {
+        if (stage == GC_STOPPED) next = GC_MODE_SELECTED;
+        else if (stage == GC_MODE_SELECTED) next = GC_ENABLED_ZERO;
+        else next = GC_TRACKING;
+    }
+    stage = GC_STOPPED;
+    if (!motors.initialized || (next != GC_STOPPED && !GC_CONFIGURED)) return false;
     for (i = 0; i < VCU_ACTIVE_MOTORS; ++i) {
         const vcu_motor_controller_state_t *c = &motors.controller[i];
         gc_command_t cmd = {0};
-        if (enable) {
+        if (next != GC_STOPPED) {
             if (targets[i] < -GC_MAX_RPM || targets[i] > GC_MAX_RPM ||
                 !vcu_motor_can_controller_recent(c, now, GC_FAST_TIMEOUT_MS) ||
                 gc_controller_fault(c)) return false;
             cmd.mode = GC_SPEED;
-            cmd.enable = true;
-            cmd.rpm = (int16_t)(c->direction_sign * targets[i]);
+            cmd.enable = next != GC_MODE_SELECTED;
+            if (next == GC_TRACKING) {
+                cmd.rpm = (int16_t)(c->direction_sign * targets[i]);
+            }
             cmd.torque_nm = GC_LIMIT_NM;
             cmd.power_kw = GC_LIMIT_KW;
-            cmd.gear = cmd.rpm > 0 ? GC_D : cmd.rpm < 0 ? GC_R : GC_N;
         }
         frames[i].bus = (uint8_t)(i + 1U);
         frames[i].extended_id = true;
@@ -140,5 +157,6 @@ bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
         ++motors.last_tx_count[i];
         memcpy(motors.last_tx_data[i], frames[i].data, 8);
     }
+    stage = next;
     return true;
 }

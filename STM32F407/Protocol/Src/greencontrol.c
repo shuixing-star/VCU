@@ -14,23 +14,23 @@ static void put16(uint8_t *p, uint16_t value)
 bool gc_pack(const gc_command_t *cmd, uint8_t data[8])
 {
     if (!cmd || !data || (unsigned)cmd->mode > GC_SPEED ||
-        (unsigned)cmd->gear > GC_R || cmd->rpm < -12000 ||
+        cmd->rpm < -12000 ||
         cmd->torque_nm < -5000) {
         return false;
     }
     if (cmd->mode == GC_OFF) {
-        if (cmd->rpm || cmd->torque_nm || cmd->gear != GC_N) return false;
-    } else if (!cmd->enable) {
+        if (cmd->enable || cmd->rpm || cmd->torque_nm || cmd->power_kw) return false;
+    } else if (!cmd->enable && (cmd->mode != GC_SPEED || cmd->rpm != 0)) {
+        /* Only a zero-speed mode selection is valid before enabling. */
         return false;
     }
     /* Bits 6..7 of byte 0 always prohibit active discharge.
-     * The brake bits only affect hill hold. Byte 7 is reserved, not LIFE. */
+     * No gear, handbrake or footbrake request. Byte 7 is reserved. */
     data[0] = (uint8_t)cmd->mode | (cmd->enable ? 0x10U : 0U);
     put16(data + 1, (uint16_t)(12000L + cmd->rpm));
     put16(data + 3, (uint16_t)(5000L + cmd->torque_nm));
     data[5] = cmd->power_kw;
-    data[6] = (uint8_t)cmd->gear | (cmd->handbrake ? 0x10U : 0U) |
-              (cmd->footbrake ? 0x40U : 0U);
+    data[6] = 0U;
     data[7] = 0xffU;
     return true;
 }

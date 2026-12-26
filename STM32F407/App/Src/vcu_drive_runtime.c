@@ -282,6 +282,14 @@ static vcu_drive_reason_t run_normal_control(int16_t left_base,
         return VCU_DRIVE_REASON_CAN_TX_FAILURE;
     }
 
+#ifdef VCU_GREENCONTROL
+    /* Telemetry must show the transmitted target while starting. */
+    if (gc_speed_stage() != GC_TRACKING) {
+        reset_normal_control();
+        s_ctx.public_state.zero_tx_count++;
+        return VCU_DRIVE_REASON_ARMED;
+    }
+#endif
     s_ctx.public_state.latest_left_base_target = left_base;
     s_ctx.public_state.latest_right_base_target = right_base;
     s_ctx.public_state.latest_left_target = left_final;

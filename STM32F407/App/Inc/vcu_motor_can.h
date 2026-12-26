@@ -90,6 +90,14 @@ bool vcu_motor_can_send_targets(int16_t left_target,
                                 int16_t right_target,
                                 bool enable);
 #ifdef VCU_GREENCONTROL
+/* Last completed speed command on all active buses. */
+typedef enum {
+    GC_STOPPED,
+    GC_MODE_SELECTED,
+    GC_ENABLED_ZERO,
+    GC_TRACKING
+} gc_speed_stage_t;
+gc_speed_stage_t gc_speed_stage(void);
 bool gc_controller_fault(const vcu_motor_controller_state_t *c);
 #else
 bool vcu_motor_can_send_brake(uint16_t left_current_a, uint16_t right_current_a);

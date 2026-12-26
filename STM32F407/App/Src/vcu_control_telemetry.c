@@ -214,9 +214,13 @@ void vcu_control_telemetry_step(
                     &motors->controller[VCU_MOTOR_RIGHT], now_ms)) {
             message.flags |= VCU_HEARTBEAT_FLAG_RIGHT_ONLINE;
         }
+#ifdef VCU_GREENCONTROL
+        if (gc_speed_stage() == GC_ENABLED_ZERO || gc_speed_stage() == GC_TRACKING) {
+#else
         if ((drive->state == VCU_DRIVE_STATE_ARMED &&
              drive->reason == VCU_DRIVE_REASON_RUNNING) ||
             drive->state == VCU_DRIVE_STATE_BRAKING) {
+#endif
             message.flags |= VCU_HEARTBEAT_FLAG_OUTPUT_ENABLED;
         }
         vcu_gateway_pack_heartbeat(&message, data);
