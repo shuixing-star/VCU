@@ -15,6 +15,8 @@ def run(cc):
 #include <stdio.h>
 #include <string.h>
 #include "vcu_stm32_gateway.h"
+#include "vcu_parking_observer.h"
+#include "../../STM32F407/App/Inc/greencontrol_config.h"
 #include "vcu_k2_fault.h"
 /* SD adapter is covered separately; this fixture checks gateway dispatch. */
 static bool vcu_fault_log_receive(uint32_t id,const uint8_t *data,uint8_t len,bool ext,uint32_t now) {
@@ -76,7 +78,7 @@ int main(void) {
     with tempfile.TemporaryDirectory(prefix='vcu-probe-rx-') as temp:
         source=Path(temp)/'test.c'; exe=Path(temp)/'test.exe'
         source.write_text(prelude+context+lookups+receive+tests,encoding='utf-8')
-        subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'main'),str(source),str(ROOT/'main/vcu_gateway_protocol.c'),str(ROOT/'main/vcu_k2_diag.c'),str(ROOT/'main/vcu_k2_fault.c'),'-o',str(exe)],check=True)
+        subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'main'),str(source),str(ROOT/'main/vcu_gateway_protocol.c'),str(ROOT/'main/vcu_k2_diag.c'),str(ROOT/'main/vcu_k2_fault.c'),str(ROOT/'main/vcu_parking_observer.c'),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--cc',default='gcc');run(parser.parse_args().cc)

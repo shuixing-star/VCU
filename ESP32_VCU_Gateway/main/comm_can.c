@@ -39,6 +39,7 @@
 #include "mx_can485.h"
 #include "vcu_mx_can_test.h"
 #include "vcu_stm32_gateway.h"
+#include "../../STM32F407/App/Inc/greencontrol_config.h"
 #include "vcu_flight_log.h"
 #include "esp_timer.h"
 #include "f280_fw_stream.h"
@@ -1009,7 +1010,8 @@ void comm_can_change_pins(int tx, int rx) {
 void comm_can_transmit_eid(uint32_t id, const uint8_t *data, uint8_t len) {
 #ifdef HW_VCU_STM32_GATEWAY
 	/* STM32 is the only owner allowed to command the two traction drives. */
-	if (id == MX_CAN_COMMAND_ID || id == (MX_CAN_COMMAND_ID + 1U)) {
+	if (id == MX_CAN_COMMAND_ID || id == (MX_CAN_COMMAND_ID + 1U) ||
+	    (id & 0x1FFFFFFFUL) == GC_REQUEST_ID) {
 		return;
 	}
 #endif
@@ -1681,6 +1683,9 @@ int comm_can2_get_rx_recovery_cnt(void) {
 }
 
 void comm_can2_transmit_eid(uint32_t id, const uint8_t *data, uint8_t len) {
+#ifdef HW_VCU_STM32_GATEWAY
+	if ((id & 0x1FFFFFFFUL) == GC_REQUEST_ID) return;
+#endif
 	if (!can2_init_done) {
 		return;
 	}

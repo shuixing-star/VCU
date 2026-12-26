@@ -52,6 +52,7 @@ set(COMPONENT_SRCS
 "f280_fw_stream.c"
 "f280_fw_bridge.c"
 "vcu_stm32_gateway.c"
+"../../STM32F407/Protocol/Src/greencontrol.c"
 
 "config/confsrc.c"
 "hwconf/hw.c"
@@ -136,6 +137,7 @@ if(NOT CONFIG_IDF_TARGET_ESP32P4)
 endif()
 
 set(COMPONENT_ADD_INCLUDEDIRS
+"../../STM32F407/Protocol/Inc"
 "."
 "config"
 "hwconf"

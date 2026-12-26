@@ -11,7 +11,7 @@ def run(cc):
     gateway = (ROOT / 'main/vcu_stm32_gateway.c').read_text(encoding='utf-8')
     terminal = (ROOT / 'main/terminal.c').read_text(encoding='utf-8')
     # Compile production callback and dispatch prefix; replace only RTOS/printing.
-    context = gateway[gateway.index('#define VCU_MOTOR_RAW_FRAME_COUNT'):gateway.index('static uint8_t s_command_sequence;')]
+    context = gateway[gateway.index('#define VCU_K2_RAW_FRAME_COUNT'):gateway.index('static uint8_t s_command_sequence;')]
     callback = gateway[gateway.index('static const char *can_error_type_name(uint8_t type)\n{'):gateway.index('static void terminal_request_reset(int argc')]
     dispatcher = terminal[terminal.index('void terminal_process_string(char *str) {'):terminal.index('\tif (strcmp(argv[0], "threads") == 0) {')] + '}\n'
     prelude = r'''
@@ -22,6 +22,8 @@ def run(cc):
 #include <string.h>
 #include <stdlib.h>
 #include "vcu_stm32_gateway.h"
+#include "vcu_parking_observer.h"
+#include "../../STM32F407/App/Inc/greencontrol_config.h"
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(x) ((void)(x))

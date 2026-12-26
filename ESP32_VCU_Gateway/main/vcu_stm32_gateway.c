@@ -1,4 +1,5 @@
 #include "vcu_stm32_gateway.h"
+#include "greencontrol.h"
 #include "../../STM32F407/App/Inc/greencontrol_config.h"
 #include "vcu_fault_log.h"
 #include "vcu_parking_sample.h"
@@ -56,7 +57,14 @@ static const char *s_motor_raw_names[VCU_MOTOR_RAW_FRAME_COUNT] = {
 };
 
 typedef struct {
+    bool advanced, discontinuity, last_zero;
+    uint8_t last_active;
+    uint32_t last_step_ms, repeats, jumps, last_active_ms;
+} gc_observer_t;
+
+typedef struct {
     vcu_stm32_gateway_state_t public_state;
+    gc_observer_t gc;
     vcu_parking_observer_t parking[2];
     vcu_k2_diag_assembler_t k2_diag[2];
     vcu_motor_raw_frame_t motor_raw[VCU_MOTOR_RAW_FRAME_COUNT];
@@ -108,6 +116,31 @@ static int motor_raw_index_from_id(uint32_t id)
     return -1;
 }
 
+
+/* Called with the previous raw sample still intact. Only info 1 carries LIFE. */
+static void gc_observe(gc_observer_t *obs, const vcu_motor_raw_frame_t *prev,
+                       uint32_t id, const uint8_t d[8], uint32_t now)
+{
+    if (id == GC_REQUEST_ID && (d[0] == 0x10 || d[0] == 0x12)) {
+        obs->last_active = d[0];
+        obs->last_zero = d[1] == 0xe0 && d[2] == 0x2e;
+        obs->last_active_ms = now;
+    }
+    if (id != GC_INFO1_ID) return;
+    if (!prev->valid || prev->len != 8U || now - prev->last_rx_ms > GC_FAST_TIMEOUT_MS) {
+        obs->advanced = false;
+        obs->discontinuity = false;
+        obs->last_step_ms = now;
+    } else if (d[7] == (uint8_t)(prev->data[7] + 1U)) {
+        obs->advanced = true;
+        obs->discontinuity = false;
+        obs->last_step_ms = now;
+    } else {
+        obs->discontinuity = true;
+        if (d[7] == prev->data[7]) ++obs->repeats;
+        else ++obs->jumps;
+    }
+}
 
 static const char *drive_state_name(uint8_t state)
 {
@@ -292,6 +325,92 @@ static void terminal_drive_status(int argc, const char **argv)
     }
 }
 
+/* Snapshot under the existing gateway lock. Decoding and I/O are task work. */
+static bool gc_available(const char *label, const vcu_motor_raw_frame_t *raw,
+                         uint32_t now, uint32_t timeout)
+{
+    if (!raw->valid) {
+        commands_printf("%s never", label);
+        return false;
+    }
+    if (raw->len != 8U) {
+        commands_printf("%s invalid DLC=%u", label, raw->len);
+        return false;
+    }
+    if (now - raw->last_rx_ms > timeout) {
+        commands_printf("%s STALE age=%lums", label,
+                        (unsigned long)(now - raw->last_rx_ms));
+        return false;
+    }
+    return true;
+}
+
+static const char *gc_state_name(uint8_t state)
+{
+    switch (state) {
+    case 0U: return "SELF_CHECK_OK";
+    case 1U: return "ENABLED";
+    case 2U: return "SPEED";
+    case 4U: return "SPEED_LIMITED";
+    default: return "OTHER";
+    }
+}
+
+static void terminal_gc_status(int argc, const char **argv)
+{
+    vcu_motor_raw_frame_t frames[VCU_MOTOR_RAW_FRAME_COUNT - VCU_K2_RAW_FRAME_COUNT];
+    gc_observer_t obs;
+    gc_feedback_t fb = {0};
+    uint32_t now;
+    (void)argc;
+    (void)argv;
+    portENTER_CRITICAL(&m_ctx.lock);
+    memcpy(frames, &m_ctx.motor_raw[VCU_K2_RAW_FRAME_COUNT], sizeof(frames));
+    obs = m_ctx.gc;
+    portEXIT_CRITICAL(&m_ctx.lock);
+    now = now_ms();
+
+    commands_printf("GreenControl CAN1 (passive)");
+    if (gc_available("request", &frames[0], now, GC_FAST_TIMEOUT_MS)) {
+        const uint8_t *d = frames[0].data;
+        const unsigned gear = d[6] & 15U;
+        const int rpm = d[1] + 256 * d[2] - 12000;
+        const char *stage = d[0] == 0 ? "OFF" : d[0] == 0x10 ? "ENABLE" :
+                            d[0] == 0x12 ? (rpm ? "SPEED" : "SPEED_ZERO") : "OTHER";
+        commands_printf("request 0x%02X %s gear=%s rpm=%d brake_hand/foot=%u/%u discharge=%u",
+                        d[0], stage, gear == GC_N ? "N" : gear == GC_D ? "D" :
+                        gear == GC_R ? "R" : "?", rpm, (d[6] >> 4) & 3U,
+                        d[6] >> 6, d[0] >> 6);
+        if (d[0] == 0x12)
+            commands_printf("limits %d Nm %u kW", d[3] + 256 * d[4] - 5000, d[5]);
+    }
+    if (obs.last_active)
+        commands_printf("last active request %s age=%lums",
+                        obs.last_active == 0x10 ? "ENABLE" :
+                        obs.last_zero ? "SPEED_ZERO" : "SPEED",
+                        (unsigned long)(now - obs.last_active_ms));
+    if (gc_available("info1", &frames[1], now, GC_FAST_TIMEOUT_MS)) {
+        const char *life = now - obs.last_step_ms > GC_FAST_TIMEOUT_MS ? "TIMEOUT" :
+                !obs.advanced ? "WAIT" :
+                obs.discontinuity ? "GAP" : "OK";
+        gc_unpack_1(frames[1].data, &fb);
+        commands_printf("MCU %s (%u) fault_level=%u LIFE=%u %s repeats=%lu jumps=%lu",
+                        gc_state_name(fb.controller_state), fb.controller_state, fb.fault_level,
+                        fb.life, life, (unsigned long)obs.repeats, (unsigned long)obs.jumps);
+    }
+    if (gc_available("info2", &frames[2], now, GC_FAST_TIMEOUT_MS)) {
+        gc_unpack_2(frames[2].data, &fb);
+        commands_printf("motor state=%u actual=%ld rpm torque=%ld Nm motor/MCU=%d/%d C",
+                        fb.motor_state, (long)fb.speed_rpm, (long)fb.torque_nm,
+                        fb.motor_temperature_c, fb.controller_temperature_c);
+    }
+    if (gc_available("info3", &frames[3], now, GC_SLOW_TIMEOUT_MS)) {
+        gc_unpack_3(frames[3].data, &fb);
+        commands_printf("bus=%u V %ld A faults=%u code=%u",
+                        fb.bus_v, (long)fb.bus_a, fb.fault_count, fb.fault_code);
+    }
+}
+
 static void terminal_vcu_can_raw(int argc, const char **argv)
 {
     static const char hex[] = "0123456789abcdef";
@@ -398,6 +517,8 @@ bool vcu_stm32_gateway_process_can_frame(uint32_t id,
                             (unsigned)(raw_index % 3), data, len, timestamp_ms);
                 }
                 vcu_motor_raw_frame_t *raw = &m_ctx.motor_raw[raw_index];
+                if ((unsigned)raw_index >= VCU_K2_RAW_FRAME_COUNT && len == 8U)
+                    gc_observe(&m_ctx.gc, raw, id, data, timestamp_ms);
                 raw->valid = true;
                 raw->len = len;
                 raw->count++;
@@ -839,6 +960,7 @@ void vcu_stm32_gateway_init(void)
         s_command_sequence = 0U;
         s_command_tx_attempts = 0U;
         memset(m_ctx.motor_raw, 0, sizeof(m_ctx.motor_raw));
+        memset(&m_ctx.gc, 0, sizeof(m_ctx.gc));
         memset(m_ctx.k2_diag, 0, sizeof(m_ctx.k2_diag));
         s_command_tx_successes = 0U;
         s_command_tx_failures = 0U;
@@ -877,4 +999,9 @@ void vcu_stm32_gateway_init(void)
             "Print last raw VCU/motor CAN frames.",
             0,
             terminal_vcu_can_raw);
+    terminal_register_command_callback(
+            "vcu_gc_status",
+            "Show GreenControl CAN1 request, LIFE, speed and faults.",
+            0,
+            terminal_gc_status);
 }
