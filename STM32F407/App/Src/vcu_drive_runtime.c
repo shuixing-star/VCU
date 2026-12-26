@@ -217,6 +217,10 @@ static vcu_drive_reason_t run_normal_control(int16_t left_base,
     if (!left_online || (!GC_SINGLE_BENCH && !right_online)) {
         return VCU_DRIVE_REASON_MOTOR_TIMEOUT;
     }
+    if (gc_response_failed(now_ms)) {
+        return gc_speed_stage() == GC_TRACKING ? VCU_DRIVE_REASON_MOTOR_FAULT :
+                                                VCU_DRIVE_REASON_MOTOR_TIMEOUT;
+    }
     /* Do not retain previous 20 ms sync outputs when both inputs release. */
     if (left_base == 0 && right_base == 0) {
         return send_zero() ? VCU_DRIVE_REASON_ARMED : VCU_DRIVE_REASON_CAN_TX_FAILURE;

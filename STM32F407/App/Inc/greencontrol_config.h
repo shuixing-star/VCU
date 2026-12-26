@@ -28,6 +28,8 @@
 #define GC_PERIOD_MS 10U
 #define GC_FAST_TIMEOUT_MS 50U
 #define GC_SLOW_TIMEOUT_MS 300U
+/* Provisional bench timeout for each startup acknowledgement. */
+#define GC_STAGE_TIMEOUT_MS 300U
 
 /* Provisional unloaded single-motor command limits. The dual installation
  * needs explicit settings. Any zero inhibits drive, never requests unlimited. */

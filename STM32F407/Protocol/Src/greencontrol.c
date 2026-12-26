@@ -14,23 +14,27 @@ static void put16(uint8_t *p, uint16_t value)
 bool gc_pack(const gc_command_t *cmd, uint8_t data[8])
 {
     if (!cmd || !data || (unsigned)cmd->mode > GC_SPEED ||
-        cmd->rpm < -12000 ||
+        (unsigned)cmd->gear > GC_R || cmd->rpm < -12000 ||
         cmd->torque_nm < -5000) {
         return false;
     }
     if (cmd->mode == GC_OFF) {
-        if (cmd->enable || cmd->rpm || cmd->torque_nm || cmd->power_kw) return false;
-    } else if (!cmd->enable && (cmd->mode != GC_SPEED || cmd->rpm != 0)) {
-        /* Only a zero-speed mode selection is valid before enabling. */
+        /* 0x00 = disabled in N. 0x10 = enable with direction but no demand. */
+        if (cmd->rpm || cmd->torque_nm || cmd->power_kw ||
+            cmd->enable != (cmd->gear != GC_N)) return false;
+    } else if (!cmd->enable) {
         return false;
     }
-    /* Bits 6..7 of byte 0 always prohibit active discharge.
-     * No gear, handbrake or footbrake request. Byte 7 is reserved. */
+    if (cmd->mode == GC_SPEED &&
+        ((cmd->rpm > 0 && cmd->gear != GC_D) ||
+         (cmd->rpm < 0 && cmd->gear != GC_R))) return false;
+    /* Active discharge and both brake fields remain zero.
+     * Request byte 7 is reserved. LIFE belongs to controller info 1. */
     data[0] = (uint8_t)cmd->mode | (cmd->enable ? 0x10U : 0U);
     put16(data + 1, (uint16_t)(12000L + cmd->rpm));
     put16(data + 3, (uint16_t)(5000L + cmd->torque_nm));
     data[5] = cmd->power_kw;
-    data[6] = 0U;
+    data[6] = (uint8_t)cmd->gear;
     data[7] = 0xffU;
     return true;
 }

@@ -4,6 +4,7 @@
 
 static vcu_motor_can_state_t motors;
 static gc_speed_stage_t stage;
+static uint32_t stage_since_ms;
 
 gc_speed_stage_t gc_speed_stage(void)
 {
@@ -74,7 +75,9 @@ bool vcu_motor_can_process_frame(const vcu_can_port_frame_t *frame, uint32_t now
         if (!c->heartbeat_seen || now - c->last_state_status_ms > GC_FAST_TIMEOUT_MS) {
             c->heartbeat_seen = true;
             c->heartbeat_advanced = false;
-        } else if (f->life != c->last_heartbeat) {
+        } else if (f->life == (uint8_t)(c->last_heartbeat + 1U)) {
+            /* 255 -> 0 is valid. A gap sets a new baseline without refreshing
+             * the watchdog until the next sequential pair arrives. */
             c->heartbeat_advanced = true;
             c->last_heartbeat_change_ms = now;
         }
@@ -112,36 +115,91 @@ bool vcu_motor_can_process_frame(const vcu_can_port_frame_t *frame, uint32_t now
     return true;
 }
 
+static bool in_speed_mode(const gc_feedback_t *f)
+{
+    return f->controller_state == 2U || f->controller_state == 4U;
+}
+
+bool gc_response_failed(uint32_t now)
+{
+    unsigned i;
+    if (stage == GC_ENABLE_REQUESTED || stage == GC_ENABLED_ZERO)
+        return now - stage_since_ms > GC_STAGE_TIMEOUT_MS;
+    if (stage == GC_TRACKING) {
+        for (i = 0; i < VCU_ACTIVE_MOTORS; ++i) {
+            if (motors.last_tx_data[i][6] != GC_N &&
+                !in_speed_mode(&motors.controller[i].gc)) return true;
+        }
+    }
+    return false;
+}
+
+static bool startup_confirmed(const vcu_motor_controller_state_t *c, uint32_t now)
+{
+    /* Only an advancing info 1 received after this step's TXOK can confirm it. */
+    if (c->last_heartbeat_change_ms != c->last_state_status_ms ||
+        now - c->last_state_status_ms >= now - stage_since_ms) return false;
+    return stage == GC_ENABLE_REQUESTED ? c->gc.controller_state == 1U :
+                                         in_speed_mode(&c->gc);
+}
+
 bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
 {
     const uint32_t now = vcu_can_port_now_ms();
     const int16_t targets[2] = { left, right };
     vcu_can_port_frame_t frames[2] = {0};
+    const gc_speed_stage_t previous_stage = stage;
     gc_speed_stage_t next = GC_STOPPED;
     unsigned i;
-    /* One call per control tick. Never preload a target into the mode or
-     * enable frame. OFF or any failed submission restarts the sequence. */
+    gc_gear_t gears[2] = {GC_N, GC_N};
+    bool reverse = false;
+    bool confirmed = true;
+
+    if (!motors.initialized) return false;
     if (enable && (left || (!GC_SINGLE_BENCH && right))) {
-        if (stage == GC_STOPPED) next = GC_MODE_SELECTED;
-        else if (stage == GC_MODE_SELECTED) next = GC_ENABLED_ZERO;
-        else next = GC_TRACKING;
+        if (!GC_CONFIGURED || gc_response_failed(now)) return false;
+        next = stage == GC_STOPPED ? GC_ENABLE_REQUESTED :
+               stage == GC_ENABLE_REQUESTED ? GC_ENABLED_ZERO : GC_TRACKING;
+        for (i = 0; i < VCU_ACTIVE_MOTORS; ++i) {
+            const vcu_motor_controller_state_t *c = &motors.controller[i];
+            const int32_t rpm = (int32_t)c->direction_sign * targets[i];
+            const uint8_t previous = motors.last_tx_data[i][6] & 0x0fU;
+            if (rpm < -GC_MAX_RPM || rpm > GC_MAX_RPM ||
+                !vcu_motor_can_controller_recent(c, now, GC_FAST_TIMEOUT_MS) ||
+                gc_controller_fault(c)) {
+                stage = GC_STOPPED;
+                return false;
+            }
+            /* Use the requested direction even in the zero-rpm startup frames. */
+            gears[i] = rpm > 0 ? GC_D : rpm < 0 ? GC_R : GC_N;
+            if (gears[i] == GC_N) continue;
+            if (gears[i] != previous) {
+                if (previous != GC_N) reverse = true;
+                next = GC_ENABLE_REQUESTED;
+            } else if ((stage == GC_ENABLE_REQUESTED || stage == GC_ENABLED_ZERO) &&
+                       !startup_confirmed(c, now)) {
+                confirmed = false;
+            }
+        }
+        if (!confirmed && next != GC_ENABLE_REQUESTED) next = stage;
+        /* A sign change cannot carry drive permission into the opposite gear. */
+        if (reverse) next = GC_STOPPED;
     }
     stage = GC_STOPPED;
-    if (!motors.initialized || (next != GC_STOPPED && !GC_CONFIGURED)) return false;
     for (i = 0; i < VCU_ACTIVE_MOTORS; ++i) {
         const vcu_motor_controller_state_t *c = &motors.controller[i];
         gc_command_t cmd = {0};
-        if (next != GC_STOPPED) {
-            if (targets[i] < -GC_MAX_RPM || targets[i] > GC_MAX_RPM ||
-                !vcu_motor_can_controller_recent(c, now, GC_FAST_TIMEOUT_MS) ||
-                gc_controller_fault(c)) return false;
-            cmd.mode = GC_SPEED;
-            cmd.enable = next != GC_MODE_SELECTED;
+        if (next != GC_STOPPED && gears[i] != GC_N) {
+            cmd.enable = true;
+            cmd.gear = gears[i];
+            if (next != GC_ENABLE_REQUESTED) {
+                cmd.mode = GC_SPEED;
+                cmd.torque_nm = GC_LIMIT_NM;
+                cmd.power_kw = GC_LIMIT_KW;
+            }
             if (next == GC_TRACKING) {
                 cmd.rpm = (int16_t)(c->direction_sign * targets[i]);
             }
-            cmd.torque_nm = GC_LIMIT_NM;
-            cmd.power_kw = GC_LIMIT_KW;
         }
         frames[i].bus = (uint8_t)(i + 1U);
         frames[i].extended_id = true;
@@ -157,6 +215,7 @@ bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
         ++motors.last_tx_count[i];
         memcpy(motors.last_tx_data[i], frames[i].data, 8);
     }
+    if (next != previous_stage) stage_since_ms = vcu_can_port_now_ms();
     stage = next;
     return true;
 }

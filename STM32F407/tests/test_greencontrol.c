@@ -15,6 +15,7 @@ static uint32_t now, pending, pins, filters, attempts[2];
 static uint8_t tx[2][8], rx[8], life[2], level, code, fault_bus, frozen;
 static CAN_RxHeaderTypeDef header;
 static bool received;
+static int override_state = -1;
 static vcu_crsf_uart_state_t rc;
 static int fail_bus = -1, no_txok = -1, stuck = -1;
 static const uint8_t off[] = {0, 0xe0, 0x2e, 0x88, 0x13, 0, 0, 0xff};
@@ -44,14 +45,19 @@ int HAL_CAN_AddTxMessage(CAN_HandleTypeDef *h,const CAN_TxHeaderTypeDef *t,
     h->Instance->TSR = CAN_TSR_TXOK0;
     if (t->IDE == CAN_ID_STD) { assert(i == 0); return HAL_OK; }
     assert(t->ExtId == 0x0cff0103U && t->DLC == 8 && t->RTR == CAN_RTR_DATA);
-    assert(data[6] == 0 && data[7] == 0xff && (data[0] & 0xc0U) == 0U);
+    assert((data[6] & 0xf0U) == 0 && data[7] == 0xff && (data[0] & 0xc0U) == 0U);
     if (data[0] != 0) {
         int rpm = (int)data[1] + 256 * data[2] - 12000;
-        assert(data[0] == 0x02 || data[0] == 0x12);
-        assert(data[0] != 0x02 || rpm == 0);
+        assert(data[0] == 0x10 || data[0] == 0x12);
+        assert(data[6] == 1 || data[6] == 2);
+        assert(!rpm || data[6] == (rpm > 0 ? 1 : 2));
         assert(rpm >= -GC_MAX_RPM && rpm <= GC_MAX_RPM);
-        assert(data[3] + 256 * data[4] == GC_LIMIT_NM + 5000);
-        assert(data[5] == GC_LIMIT_KW);
+        if (data[0] == 0x10) {
+            assert(!rpm && data[3] + 256 * data[4] == 5000 && !data[5]);
+        } else {
+            assert(data[3] + 256 * data[4] == GC_LIMIT_NM + 5000);
+            assert(data[5] == GC_LIMIT_KW);
+        }
     } else {
         assert(!memcmp(data, off, 8));
     }
@@ -101,6 +107,10 @@ static void feedback(CAN_HandleTypeDef *h,unsigned i,unsigned mask) {
     uint8_t one[]={0x70,0xf8,100,0,0x24,0x13,0xff,life[i]};
     uint8_t two[]={0x1f,0xfe,65,70,0x7e,0x13,0xe0,0x2e};
     uint8_t three[]={96,0,0xdd,0x03,0,0,0x34,0x12};
+    /* Simulate the MCU reporting the previously transmitted command. */
+    if (i==0 && override_state>=0) one[0]|=(uint8_t)override_state;
+    else if (tx[i][0]==0x10) one[0]|=1;
+    else if (tx[i][0]==0x12) one[0]|=2;
     if (i==fault_bus) { one[1]|=level; three[5]=code; }
     if (mask&1U) {
         receive(h,0x18ff11f0U,one);
@@ -131,13 +141,16 @@ static void check_zero_stage(gc_speed_stage_t stage) {
     assert(vcu_drive_runtime_get_state(&state));
     assert(!state.latest_left_target && !state.latest_right_target);
     for (i=0; i<VCU_ACTIVE_MOTORS; ++i) {
-        assert(tx[i][0] == (stage == GC_MODE_SELECTED ? 0x02 : 0x12));
+        const bool positive = rc.channels[2] > 992;
+        const bool forward = i == 0 && !GC_SINGLE_BENCH ? !positive : positive;
+        assert(tx[i][0] == (stage == GC_ENABLE_REQUESTED ? 0x10 : 0x12));
+        assert(tx[i][6] == (forward ? 1 : 2));
         assert(tx[i][1] == 0xe0 && tx[i][2] == 0x2e);
     }
 }
 static void finish_start(void) {
     const uint32_t first = attempts[0];
-    check_zero_stage(GC_MODE_SELECTED);
+    check_zero_stage(GC_ENABLE_REQUESTED);
     tick(7,7);
     check_zero_stage(GC_ENABLED_ZERO);
     tick(7,7);
@@ -152,17 +165,21 @@ static void recover(void) {
 }
 static void codec(void) {
     uint8_t d[8];
-    gc_command_t c={GC_SPEED,false,0,1,1};
-    const uint8_t mode[]={0x02,0xe0,0x2e,0x89,0x13,1,0,0xff};
-    const uint8_t reverse[]={0x12,0x7c,0x2e,0x89,0x13,1,0,0xff};
-    assert(gc_pack(&c,d) && !memcmp(d,mode,8));
-    c.rpm=-100;
+    gc_command_t c={GC_OFF,true,0,0,0,GC_D};
+    const uint8_t enable[]={0x10,0xe0,0x2e,0x88,0x13,0,1,0xff};
+    const uint8_t reverse[]={0x12,0x7c,0x2e,0x89,0x13,1,2,0xff};
+    assert(gc_pack(&c,d) && !memcmp(d,enable,8));
+    c.gear=GC_N;assert(!gc_pack(&c,d));
+    c.gear=GC_D;c.rpm=-100;assert(!gc_pack(&c,d));
+    c.mode=GC_SPEED;c.torque_nm=1;c.power_kw=1;
     assert(!gc_pack(&c,d));
-    c.enable=true;
+    c.gear=GC_R;
     assert(gc_pack(&c,d) && !memcmp(d,reverse,8));
-    c.mode=GC_TORQUE;c.rpm=500;c.torque_nm=-10;
+    c.rpm=100;assert(!gc_pack(&c,d));
+    c.rpm=0;c.enable=false;assert(!gc_pack(&c,d));
+    c.enable=true;c.gear=GC_D;c.mode=GC_TORQUE;c.rpm=500;c.torque_nm=-10;
     assert(gc_pack(&c,d) && d[0]==0x11 && d[1]==0xd4 && d[2]==0x30 &&
-           d[3]==0x7e && d[4]==0x13 && d[6]==0 && d[7]==255);
+           d[3]==0x7e && d[4]==0x13 && d[6]==1 && d[7]==255);
     c.torque_nm=-5001;assert(!gc_pack(&c,d));
     c.torque_nm=0;c.rpm=-12001;assert(!gc_pack(&c,d));
 }
@@ -209,30 +226,53 @@ int main(void) {
     if (GC_SINGLE_BENCH) {
         assert(tx[0][1]+256*tx[0][2]==12000+GC_MAX_RPM);
         if (GC_MAX_RPM == 100) {
-            const uint8_t full[]={0x12,0x44,0x2f,0x89,0x13,1,0,0xff};
+            const uint8_t full[]={0x12,0x44,0x2f,0x89,0x13,1,1,0xff};
             assert(!memcmp(tx[0],full,8));
         }
         rc.channels[0]=1811;rc.channels[2]=992;tick(7,7);stopped();
         rc.channels[2]=172;tick(7,7);finish_start();
         assert(tx[0][1]+256*tx[0][2]==12000-GC_MAX_RPM);
         rc.channels[0]=992;
+        /* Direct R-to-D and reversal while still enabling. */
+        rc.channels[2]=1811;tick(7,7);stopped();
+        tick(7,7);check_zero_stage(GC_ENABLE_REQUESTED);
+        rc.channels[2]=172;tick(7,7);stopped();
+        tick(7,7);finish_start();
+        rc.channels[2]=1811;tick(7,7);stopped();
+        tick(7,7);finish_start();
     } else {
         assert(tx[0][1]+256*tx[0][2]==12000-GC_MAX_RPM);
         assert(tx[1][1]+256*tx[1][2]==12000+GC_MAX_RPM);
         rc.channels[0]=1811;tick(7,7);tick(7,7);
         assert(vcu_drive_runtime_get_state(&state));
         assert(state.latest_left_base_target==0 && state.latest_right_base_target==GC_MAX_RPM);
+        assert(!memcmp(tx[0],off,8) && tx[1][6]==1);
         rc.channels[0]=992;
         for(i=0;i<6;++i) tick(7,0);
         stopped();tick(7,7);tick(7,7);stopped();
         recover();
     }
     rc.channels[5]=1811;tick(7,7);stopped();rc.channels[5]=992;tick(7,7);stopped();
-    /* Drop the request between steps. Reapplying must always reselect mode. */
+    /* TXOK alone does not prove that the MCU has enabled or entered speed mode. */
+    rc.channels[2]=992;tick(7,7);stopped();
+    override_state=0;rc.channels[2]=1811;tick(7,7);tick(7,7);
+    check_zero_stage(GC_ENABLE_REQUESTED);
+    override_state=1;tick(6,7);check_zero_stage(GC_ENABLE_REQUESTED);
+    tick(7,7);tick(7,7);check_zero_stage(GC_ENABLED_ZERO);
+    override_state=4;tick(7,7);assert(gc_speed_stage()==GC_TRACKING);
+    override_state=0;tick(7,7);stopped();
+    assert(vcu_drive_runtime_get_state(&state) && state.reason==VCU_DRIVE_REASON_MOTOR_FAULT);
+    rc.channels[2]=992;tick(7,7);rc.channels[2]=1811;tick(7,7);
+    for(i=0;i<GC_STAGE_TIMEOUT_MS/10U;++i) tick(7,7);
+    check_zero_stage(GC_ENABLE_REQUESTED);
+    tick(7,7);stopped();
+    assert(vcu_drive_runtime_get_state(&state) && state.reason==VCU_DRIVE_REASON_MOTOR_TIMEOUT);
+    override_state=-1;tick(7,7);stopped();
+    /* Drop the request between steps. Reapplying must always restart from enable. */
     rc.channels[2]=992; tick(7,7); stopped();
-    rc.channels[2]=1811; tick(7,7); check_zero_stage(GC_MODE_SELECTED);
+    rc.channels[2]=1811; tick(7,7); check_zero_stage(GC_ENABLE_REQUESTED);
     rc.channels[2]=992; tick(7,7); stopped();
-    rc.channels[2]=1811; tick(7,7); check_zero_stage(GC_MODE_SELECTED);
+    rc.channels[2]=1811; tick(7,7); check_zero_stage(GC_ENABLE_REQUESTED);
     tick(7,7); check_zero_stage(GC_ENABLED_ZERO);
     rc.channels[5]=1811; tick(7,7); stopped(); rc.channels[5]=992;
     tick(7,7); stopped();
@@ -245,6 +285,11 @@ int main(void) {
     recover();rc.link_ok=false;tick(7,7);stopped();rc.link_ok=true;
     recover();fault_bus=GC_SINGLE_BENCH ? 0 : 1;level=1;tick(7,7);stopped();level=0;
     recover();code=27;tick(7,7);stopped();code=0;
+    /* An isolated missed LIFE recovers. Repeated jumps never refresh. */
+    recover();++life[0];tick(7,7);assert(gc_speed_stage()==GC_TRACKING);
+    tick(7,7);assert(gc_speed_stage()==GC_TRACKING);
+    for(i=0;i<6;++i) { ++life[0];tick(7,7); }
+    stopped();
     recover();frozen=1;for(i=0;i<7;++i) tick(7,7);stopped();frozen=0;
     recover();for(i=0;i<6;++i) tick(5,7);stopped();
     recover();for(i=0;i<31;++i) tick(3,7);stopped();

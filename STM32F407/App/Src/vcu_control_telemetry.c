@@ -215,7 +215,7 @@ void vcu_control_telemetry_step(
             message.flags |= VCU_HEARTBEAT_FLAG_RIGHT_ONLINE;
         }
 #ifdef VCU_GREENCONTROL
-        if (gc_speed_stage() == GC_ENABLED_ZERO || gc_speed_stage() == GC_TRACKING) {
+        if (gc_speed_stage() != GC_STOPPED) {
 #else
         if ((drive->state == VCU_DRIVE_STATE_ARMED &&
              drive->reason == VCU_DRIVE_REASON_RUNNING) ||

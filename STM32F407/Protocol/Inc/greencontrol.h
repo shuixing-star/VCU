@@ -6,6 +6,7 @@
 
 /* GreenControl MCU V.2, Intel byte order. The caller handles CAN IDs and DLC. */
 typedef enum { GC_OFF = 0, GC_TORQUE = 1, GC_SPEED = 2 } gc_mode_t;
+typedef enum { GC_N = 0, GC_D = 1, GC_R = 2 } gc_gear_t;
 
 typedef struct {
     gc_mode_t mode;
@@ -13,6 +14,7 @@ typedef struct {
     int16_t rpm;         /* speed target or positive speed limit */
     int16_t torque_nm;   /* torque target or positive torque limit */
     uint8_t power_kw;
+    gc_gear_t gear;
 } gc_command_t;
 
 typedef struct {
