@@ -44,7 +44,7 @@ typedef struct {
     vcu_drive_reason_t reason;
     uint32_t period_ms;
     int16_t max_target_rpm;
-    uint32_t acceleration_rpm_s; /* Legacy field: always 0; controller owns ramp. */
+    uint32_t acceleration_rpm_s; /* Legacy RUN field, independent of the GC ramp. */
     vcu_rc_drive_preview_t preview;
     int16_t latest_left_base_target;
     int16_t latest_right_base_target;

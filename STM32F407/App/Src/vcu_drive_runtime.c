@@ -271,7 +271,7 @@ static vcu_drive_reason_t run_normal_control(int16_t left_base,
         s_ctx.sync_last_update_ms = now_ms;
     }
 
-    /* Motor controllers own acceleration/deceleration; send the target directly. */
+    /* Clamp mixed targets before the selected motor backend applies its policy. */
     left_final = left_online ?
             clamp_i32_to_target(
                     sync.left_target_rpm,
@@ -287,12 +287,14 @@ static vcu_drive_reason_t run_normal_control(int16_t left_base,
     }
 
 #ifdef VCU_GREENCONTROL
-    /* Telemetry must show the transmitted target while starting. */
+    /* Report the command actually sent, including the ramp and installation sign correction. */
     if (gc_speed_stage() != GC_TRACKING) {
         reset_normal_control();
         s_ctx.public_state.zero_tx_count++;
         return VCU_DRIVE_REASON_ARMED;
     }
+    left_final = gc_sent_vehicle_rpm(VCU_MOTOR_LEFT);
+    right_final = gc_sent_vehicle_rpm(VCU_MOTOR_RIGHT);
 #endif
     s_ctx.public_state.latest_left_base_target = left_base;
     s_ctx.public_state.latest_right_base_target = right_base;
@@ -311,7 +313,7 @@ bool vcu_drive_runtime_init(void)
     s_ctx.public_state.period_ms = VCU_DRIVE_DEFAULT_PERIOD_MS;
     s_ctx.public_state.max_target_rpm =
             VCU_DRIVE_DEFAULT_MAX_TARGET_RPM;
-    s_ctx.public_state.acceleration_rpm_s = 0U; /* VCU ramp disabled. */
+    s_ctx.public_state.acceleration_rpm_s = 0U; /* Legacy RUN field, separate from GC ramp. */
     vcu_speed_sync_default_config(&s_ctx.sync_config);
     reset_normal_control();
     s_ctx.public_state.initialized = true;

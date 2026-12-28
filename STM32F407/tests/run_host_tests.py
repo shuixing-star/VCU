@@ -53,7 +53,8 @@ def run(cc, output):
                 suite_flags += ["-DGC_LIMIT_NM=0", "-DGC_LIMIT_KW=1", "-DGC_MAX_RPM=100"]
             if name.endswith("_sim"):
                 suite_flags += ["-DGC_MAX_RPM=1000", "-DGC_LIMIT_NM=10",
-                                "-DGC_LIMIT_KW=2"]
+                                "-DGC_LIMIT_KW=2", "-DGC_ACCEL_STEP_RPM=7",
+                                "-DGC_DECEL_STEP_RPM=3"]
         if name in ('test_vcu_can_port', 'test_vcu_error_delivery'):
             suite_flags = common + ['-I', str(firmware / 'tests/can_hal_mock')]
         if name == 'test_vcu_crsf_port':

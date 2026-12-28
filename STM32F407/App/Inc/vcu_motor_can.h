@@ -98,6 +98,7 @@ typedef enum {
     GC_TRACKING
 } gc_speed_stage_t;
 gc_speed_stage_t gc_speed_stage(void);
+int16_t gc_sent_vehicle_rpm(unsigned index);
 bool gc_response_failed(uint32_t now);
 bool gc_controller_fault(const vcu_motor_controller_state_t *c);
 #else

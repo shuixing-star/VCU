@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* GreenControl MCU V.2, Intel byte order. The caller handles CAN IDs and DLC. */
 typedef enum { GC_OFF = 0, GC_TORQUE = 1, GC_SPEED = 2 } gc_mode_t;
 typedef enum { GC_N = 0, GC_D = 1, GC_R = 2 } gc_gear_t;
@@ -34,4 +38,7 @@ void gc_unpack_1(const uint8_t data[8], gc_feedback_t *fb);
 void gc_unpack_2(const uint8_t data[8], gc_feedback_t *fb);
 void gc_unpack_3(const uint8_t data[8], gc_feedback_t *fb);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

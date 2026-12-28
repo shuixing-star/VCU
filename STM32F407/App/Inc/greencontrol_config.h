@@ -31,6 +31,17 @@
 /* Provisional bench timeout for each startup acknowledgement. */
 #define GC_STAGE_TIMEOUT_MS 300U
 
+/* Bench defaults in rpm per 10 ms request. A delayed tick never catches up. */
+#ifndef GC_ACCEL_STEP_RPM
+#define GC_ACCEL_STEP_RPM 1
+#endif
+#ifndef GC_DECEL_STEP_RPM
+#define GC_DECEL_STEP_RPM 1
+#endif
+#if GC_ACCEL_STEP_RPM < 1 || GC_ACCEL_STEP_RPM > 12000 || GC_DECEL_STEP_RPM < 1 || GC_DECEL_STEP_RPM > 12000
+#error Invalid GreenControl ramp steps
+#endif
+
 /* Provisional unloaded single-motor command limits. The dual installation
  * needs explicit settings. Any zero inhibits drive, never requests unlimited. */
 #ifndef GC_MAX_RPM

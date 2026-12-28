@@ -29,13 +29,13 @@ bool gc_pack(const gc_command_t *cmd, uint8_t data[8])
         ((cmd->rpm > 0 && cmd->gear != GC_D) ||
          (cmd->rpm < 0 && cmd->gear != GC_R))) return false;
     /* Active discharge and both brake fields remain zero.
-     * Request byte 7 is reserved. LIFE belongs to controller info 1. */
+     * 600 V bench captures use 00 in request byte 7. LIFE is in info 1. */
     data[0] = (uint8_t)cmd->mode | (cmd->enable ? 0x10U : 0U);
     put16(data + 1, (uint16_t)(12000L + cmd->rpm));
     put16(data + 3, (uint16_t)(5000L + cmd->torque_nm));
     data[5] = cmd->power_kw;
     data[6] = (uint8_t)cmd->gear;
-    data[7] = 0xffU;
+    data[7] = 0U;
     return true;
 }
 

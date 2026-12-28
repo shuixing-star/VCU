@@ -1,10 +1,17 @@
 #include "vcu_motor_can.h"
+#include "greencontrol_ramp.h"
 #include <limits.h>
 #include <string.h>
 
 static vcu_motor_can_state_t motors;
 static gc_speed_stage_t stage;
 static uint32_t stage_since_ms;
+static int16_t sent_vehicle_rpm[VCU_MOTOR_COUNT];
+
+int16_t gc_sent_vehicle_rpm(unsigned index)
+{
+    return stage == GC_TRACKING && index < VCU_ACTIVE_MOTORS ? sent_vehicle_rpm[index] : 0;
+}
 
 gc_speed_stage_t gc_speed_stage(void)
 {
@@ -149,6 +156,7 @@ bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
     const int16_t targets[2] = { left, right };
     vcu_can_port_frame_t frames[2] = {0};
     const gc_speed_stage_t previous_stage = stage;
+    int16_t pending_rpm[VCU_MOTOR_COUNT] = {0};
     gc_speed_stage_t next = GC_STOPPED;
     unsigned i;
     gc_gear_t gears[2] = {GC_N, GC_N};
@@ -198,7 +206,10 @@ bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
                 cmd.power_kw = GC_LIMIT_KW;
             }
             if (next == GC_TRACKING) {
-                cmd.rpm = (int16_t)(c->direction_sign * targets[i]);
+                const int16_t from = previous_stage == GC_TRACKING ? sent_vehicle_rpm[i] : 0;
+                pending_rpm[i] = gc_next_rpm(from, targets[i], GC_ACCEL_STEP_RPM,
+                                            GC_DECEL_STEP_RPM);
+                cmd.rpm = (int16_t)(c->direction_sign * pending_rpm[i]);
             }
         }
         frames[i].bus = (uint8_t)(i + 1U);
@@ -212,6 +223,8 @@ bool vcu_motor_can_send_targets(int16_t left, int16_t right, bool enable)
         return false;
     }
     for (i = 0; i < VCU_ACTIVE_MOTORS; ++i) {
+        /* Only successful submissions may advance the ramp. */
+        sent_vehicle_rpm[i] = pending_rpm[i];
         ++motors.last_tx_count[i];
         memcpy(motors.last_tx_data[i], frames[i].data, 8);
     }
